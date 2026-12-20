@@ -5,6 +5,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import org.springframework.security.oauth2.core.user.OAuth2User;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -45,5 +46,17 @@ public class UserService {
         return usersByGithubId.values().stream()
                 .filter(user -> user.username().equalsIgnoreCase(username))
                 .findFirst();
+    }
+
+    public User requireUser(OAuth2User principal) {
+        if (principal == null) {
+            throw DomainException.unauthorized("Authentication required");
+        }
+        Number idAttr = principal.getAttribute("id");
+        if (idAttr == null) {
+            throw DomainException.unauthorized("Missing GitHub user identifier");
+        }
+        return findByGithubId(idAttr.longValue())
+                .orElseThrow(() -> DomainException.unauthorized("Authenticated user not found"));
     }
 }
