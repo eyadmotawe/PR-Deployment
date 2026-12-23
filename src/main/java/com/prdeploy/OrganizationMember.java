@@ -1,0 +1,12 @@
+package com.prdeploy;
+
+import java.time.Instant;
+import java.util.UUID;
+
+public record OrganizationMember(
+        UUID organizationId,
+        UUID userId,
+        OrgRole role,
+        Instant createdAt
+) {
+}
