@@ -1,0 +1,179 @@
+package com.prdeploy;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.List;
+import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+class ProjectServiceTest {
+
+    private UserService userService;
+    private OrganizationService organizationService;
+    private ProjectService projectService;
+    private User alice;
+    private User bob;
+    private User charlie;
+    private Organization orgA;
+    private Organization orgB;
+
+    @BeforeEach
+    void setUp() {
+        userService = new UserService();
+        organizationService = new OrganizationService(userService);
+        projectService = new ProjectService(organizationService);
+
+        alice = userService.upsertFromGitHub(1L, "alice", "https://avatars.githubusercontent.com/u/1");
+        bob = userService.upsertFromGitHub(2L, "bob", "https://avatars.githubusercontent.com/u/2");
+        charlie = userService.upsertFromGitHub(3L, "charlie", "https://avatars.githubusercontent.com/u/3");
+
+        orgA = organizationService.createOrganization(alice, "Org A", "org-a");
+        organizationService.addMember(orgA.id(), alice.id(), "bob", OrgRole.MEMBER);
+        orgB = organizationService.createOrganization(charlie, "Org B", "org-b");
+    }
+
+    @Test
+    void createProjectNormalizesNameAndRepoUrl() {
+        Project created = projectService.createProject(
+                orgA.id(),
+                alice.id(),
+                "  Web App  ",
+                "https://github.com/Acme/Web-App.git"
+        );
+
+        assertNotNull(created.id());
+        assertNotNull(created.createdAt());
+        assertEquals(orgA.id(), created.organizationId());
+        assertEquals("Web App", created.name());
+        assertEquals("https://github.com/acme/web-app", created.repoUrl());
+        assertEquals(List.of(created), projectService.listProjects(orgA.id(), alice.id()));
+        assertEquals(List.of(created), projectService.listProjects(orgA.id(), bob.id()));
+    }
+
+    @Test
+    void duplicateRepoUrlRejectedInSameOrgButAllowedInDifferentOrg() {
+        projectService.createProject(orgA.id(), alice.id(), "App 1", "https://github.com/Acme/App.git");
+
+        DomainException conflict = assertThrows(
+                DomainException.class,
+                () -> projectService.createProject(orgA.id(), alice.id(), "App 2", "https://github.com/acme/app/")
+        );
+        assertEquals(DomainException.Reason.CONFLICT, conflict.reason());
+
+        Project inOrgB = projectService.createProject(orgB.id(), charlie.id(), "App B", "https://github.com/acme/app");
+        assertEquals(orgB.id(), inOrgB.organizationId());
+    }
+
+    @Test
+    void memberCanListProjectsButCannotCreateOrDelete() {
+        Project project = projectService.createProject(orgA.id(), alice.id(), "App", "https://github.com/acme/app");
+
+        assertEquals(List.of(project), projectService.listProjects(orgA.id(), bob.id()));
+
+        DomainException createEx = assertThrows(
+                DomainException.class,
+                () -> projectService.createProject(orgA.id(), bob.id(), "Other", "https://github.com/acme/other")
+        );
+        DomainException deleteEx = assertThrows(
+                DomainException.class,
+                () -> projectService.deleteProject(orgA.id(), bob.id(), project.id())
+        );
+
+        assertEquals(DomainException.Reason.FORBIDDEN, createEx.reason());
+        assertEquals(DomainException.Reason.FORBIDDEN, deleteEx.reason());
+    }
+
+    @Test
+    void nonMemberGetsNotFoundOnAllOperations() {
+        Project project = projectService.createProject(orgA.id(), alice.id(), "App", "https://github.com/acme/app");
+
+        DomainException createEx = assertThrows(
+                DomainException.class,
+                () -> projectService.createProject(orgA.id(), charlie.id(), "Other", "https://github.com/acme/other")
+        );
+        DomainException listEx = assertThrows(
+                DomainException.class,
+                () -> projectService.listProjects(orgA.id(), charlie.id())
+        );
+        DomainException deleteEx = assertThrows(
+                DomainException.class,
+                () -> projectService.deleteProject(orgA.id(), charlie.id(), project.id())
+        );
+
+        assertEquals(DomainException.Reason.NOT_FOUND, createEx.reason());
+        assertEquals(DomainException.Reason.NOT_FOUND, listEx.reason());
+        assertEquals(DomainException.Reason.NOT_FOUND, deleteEx.reason());
+    }
+
+    @Test
+    void deleteProjectBlocksCrossOrgIdor() {
+        Project orgBProject = projectService.createProject(orgB.id(), charlie.id(), "B App", "https://github.com/orgb/app");
+
+        DomainException ex = assertThrows(
+                DomainException.class,
+                () -> projectService.deleteProject(orgA.id(), alice.id(), orgBProject.id())
+        );
+
+        assertEquals(DomainException.Reason.NOT_FOUND, ex.reason());
+        assertEquals(List.of(orgBProject), projectService.listProjects(orgB.id(), charlie.id()));
+    }
+
+    @Test
+    void deleteProjectRemovesProjectAndRejectsMissingProject() {
+        Project project = projectService.createProject(orgA.id(), alice.id(), "App", "https://github.com/acme/app");
+
+        projectService.deleteProject(orgA.id(), alice.id(), project.id());
+        assertTrue(projectService.listProjects(orgA.id(), alice.id()).isEmpty());
+
+        DomainException secondDelete = assertThrows(
+                DomainException.class,
+                () -> projectService.deleteProject(orgA.id(), alice.id(), project.id())
+        );
+        assertEquals(DomainException.Reason.NOT_FOUND, secondDelete.reason());
+    }
+
+    @Test
+    void requireProjectAccessAndAdminEnforceTenantIsolation() {
+        Project project = projectService.createProject(orgA.id(), alice.id(), "App", "https://github.com/acme/app");
+
+        ProjectService.ProjectAccess adminAccess = projectService.requireProjectAccess(project.id(), alice.id());
+        ProjectService.ProjectAccess memberAccess = projectService.requireProjectAccess(project.id(), bob.id());
+        assertEquals(OrgRole.ADMIN, adminAccess.role());
+        assertEquals(OrgRole.MEMBER, memberAccess.role());
+        assertEquals(project, projectService.requireProjectAdmin(project.id(), alice.id()));
+
+        DomainException memberAdminEx = assertThrows(
+                DomainException.class,
+                () -> projectService.requireProjectAdmin(project.id(), bob.id())
+        );
+        DomainException nonMemberAccessEx = assertThrows(
+                DomainException.class,
+                () -> projectService.requireProjectAccess(project.id(), charlie.id())
+        );
+        DomainException missingProjectEx = assertThrows(
+                DomainException.class,
+                () -> projectService.requireProjectAccess(UUID.randomUUID(), alice.id())
+        );
+
+        assertEquals(DomainException.Reason.FORBIDDEN, memberAdminEx.reason());
+        assertEquals(DomainException.Reason.NOT_FOUND, nonMemberAccessEx.reason());
+        assertEquals("Project not found", nonMemberAccessEx.getMessage());
+        assertEquals(DomainException.Reason.NOT_FOUND, missingProjectEx.reason());
+    }
+
+    @Test
+    void createProjectRejectsUnsafeRepoUrls() {
+        assertThrows(IllegalArgumentException.class,
+                () -> projectService.createProject(orgA.id(), alice.id(), "App", "http://github.com/acme/app"));
+        assertThrows(IllegalArgumentException.class,
+                () -> projectService.createProject(orgA.id(), alice.id(), "App", "file:///etc/passwd"));
+        assertThrows(IllegalArgumentException.class,
+                () -> projectService.createProject(orgA.id(), alice.id(), "App", "--upload-pack=evil"));
+        assertThrows(IllegalArgumentException.class,
+                () -> projectService.createProject(orgA.id(), alice.id(), "App", "https://github.com/acme/.."));
+    }
+}
