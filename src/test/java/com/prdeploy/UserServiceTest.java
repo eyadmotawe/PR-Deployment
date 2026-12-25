@@ -5,16 +5,30 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataIntegrityViolationException;
 
+@SpringBootTest
 class UserServiceTest {
 
+    @Autowired
+    private DatabaseCleaner databaseCleaner;
+
+    @Autowired
     private UserService userService;
+
+    @Autowired
+    private UserRepository userRepository;
 
     @BeforeEach
     void setUp() {
-        userService = new UserService();
+        databaseCleaner.clear();
     }
 
     @Test
@@ -92,5 +106,16 @@ class UserServiceTest {
         assertThrows(IllegalArgumentException.class, () -> userService.registerUser(403L, "-bad", "Alice", null));
         assertThrows(IllegalArgumentException.class, () -> userService.registerUser(404L, "bad user", "Alice", null));
         assertThrows(IllegalArgumentException.class, () -> userService.registerUser(405L, "alice", "   ", null));
+    }
+
+    @Test
+    void databaseUniqueIndexRejectsDuplicateUsernameCaseInsensitively() {
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        userRepository.saveAndFlush(new UserEntity(UUID.randomUUID(), 501L, "OctoCat", "Alice", null, now));
+
+        assertThrows(
+                DataIntegrityViolationException.class,
+                () -> userRepository.saveAndFlush(new UserEntity(UUID.randomUUID(), 502L, "octocat", "Bob", null, now))
+        );
     }
 }

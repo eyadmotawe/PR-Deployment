@@ -6,17 +6,37 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataIntegrityViolationException;
 
+@SpringBootTest
 class DeploymentServiceTest {
 
+    @Autowired
+    private DatabaseCleaner databaseCleaner;
+
+    @Autowired
     private UserService userService;
+
+    @Autowired
     private OrganizationService organizationService;
+
+    @Autowired
     private ProjectService projectService;
+
+    @Autowired
     private DeploymentService deploymentService;
+
+    @Autowired
+    private DeploymentRepository deploymentRepository;
+
     private User alice;
     private User bob;
     private User charlie;
@@ -24,11 +44,7 @@ class DeploymentServiceTest {
 
     @BeforeEach
     void setUp() {
-        userService = new UserService();
-        organizationService = new OrganizationService(userService);
-        projectService = new ProjectService(organizationService);
-        deploymentService = new DeploymentService(projectService);
-
+        databaseCleaner.clear();
         alice = userService.registerUser(1L, "alice", "Alice", "https://avatars.githubusercontent.com/u/1");
         bob = userService.registerUser(2L, "bob", "Bob", "https://avatars.githubusercontent.com/u/2");
         charlie = userService.registerUser(3L, "charlie", "Charlie", "https://avatars.githubusercontent.com/u/3");
@@ -203,5 +219,24 @@ class DeploymentServiceTest {
                 () -> deploymentService.createDeployment(project.id(), alice.id(), 1, "zzzzzzz"));
         assertThrows(IllegalArgumentException.class,
                 () -> deploymentService.createDeployment(project.id(), alice.id(), 1, "a".repeat(41)));
+    }
+
+    @Test
+    void databaseCheckConstraintRejectsNonPositivePrNumber() {
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        DeploymentEntity invalid = new DeploymentEntity(
+                UUID.randomUUID(),
+                project.id(),
+                0,
+                "abcdef1",
+                DeploymentStatus.QUEUED,
+                alice.id(),
+                alice.id(),
+                null,
+                null,
+                now
+        );
+
+        assertThrows(DataIntegrityViolationException.class, () -> deploymentRepository.saveAndFlush(invalid));
     }
 }

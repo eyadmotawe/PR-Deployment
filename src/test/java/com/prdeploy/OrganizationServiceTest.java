@@ -5,23 +5,38 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataIntegrityViolationException;
 
+@SpringBootTest
 class OrganizationServiceTest {
 
+    @Autowired
+    private DatabaseCleaner databaseCleaner;
+
+    @Autowired
     private UserService userService;
+
+    @Autowired
     private OrganizationService organizationService;
+
+    @Autowired
+    private OrganizationRepository organizationRepository;
+
     private User alice;
     private User bob;
     private User charlie;
 
     @BeforeEach
     void setUp() {
-        userService = new UserService();
-        organizationService = new OrganizationService(userService);
+        databaseCleaner.clear();
         alice = userService.registerUser(1L, "alice", "Alice", "https://avatars.githubusercontent.com/u/1");
         bob = userService.registerUser(2L, "bob", "Bob", "https://avatars.githubusercontent.com/u/2");
         charlie = userService.registerUser(3L, "charlie", "Charlie", "https://avatars.githubusercontent.com/u/3");
@@ -196,5 +211,18 @@ class OrganizationServiceTest {
 
         assertEquals(DomainException.Reason.NOT_FOUND, updateEx.reason());
         assertEquals(DomainException.Reason.NOT_FOUND, removeEx.reason());
+    }
+
+    @Test
+    void databaseUniqueConstraintRejectsDuplicateSlug() {
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        organizationRepository.saveAndFlush(new OrganizationEntity(UUID.randomUUID(), "Acme 1", "acme-db", now));
+
+        assertThrows(
+                DataIntegrityViolationException.class,
+                () -> organizationRepository.saveAndFlush(
+                        new OrganizationEntity(UUID.randomUUID(), "Acme 2", "acme-db", now)
+                )
+        );
     }
 }

@@ -14,6 +14,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.util.concurrent.atomic.AtomicLong;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -29,6 +30,9 @@ class DeploymentControllerTest {
     private static final AtomicLong SEQ = new AtomicLong(30_000L);
 
     @Autowired
+    private DatabaseCleaner databaseCleaner;
+
+    @Autowired
     private MockMvc mockMvc;
 
     @Autowired
@@ -39,6 +43,11 @@ class DeploymentControllerTest {
 
     @Autowired
     private ProjectService projectService;
+
+    @BeforeEach
+    void setUp() {
+        databaseCleaner.clear();
+    }
 
     private User createUser(String prefix) {
         long id = SEQ.incrementAndGet();

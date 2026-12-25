@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.util.concurrent.atomic.AtomicLong;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -23,10 +24,18 @@ class AuthControllerTest {
     private static final AtomicLong SEQ = new AtomicLong(1_000L);
 
     @Autowired
+    private DatabaseCleaner databaseCleaner;
+
+    @Autowired
     private MockMvc mockMvc;
 
     @Autowired
     private UserService userService;
+
+    @BeforeEach
+    void setUp() {
+        databaseCleaner.clear();
+    }
 
     @Test
     void meReturns401WhenUnauthenticated() throws Exception {

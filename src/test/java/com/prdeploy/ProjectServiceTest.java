@@ -5,16 +5,40 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataIntegrityViolationException;
 
+@SpringBootTest
 class ProjectServiceTest {
 
+    @Autowired
+    private DatabaseCleaner databaseCleaner;
+
+    @Autowired
     private UserService userService;
+
+    @Autowired
     private OrganizationService organizationService;
+
+    @Autowired
     private ProjectService projectService;
+
+    @Autowired
+    private ProjectRepository projectRepository;
+
+    @Autowired
+    private DeploymentService deploymentService;
+
+    @Autowired
+    private DeploymentRepository deploymentRepository;
+
     private User alice;
     private User bob;
     private User charlie;
@@ -23,10 +47,7 @@ class ProjectServiceTest {
 
     @BeforeEach
     void setUp() {
-        userService = new UserService();
-        organizationService = new OrganizationService(userService);
-        projectService = new ProjectService(organizationService);
-
+        databaseCleaner.clear();
         alice = userService.registerUser(1L, "alice", "Alice", "https://avatars.githubusercontent.com/u/1");
         bob = userService.registerUser(2L, "bob", "Bob", "https://avatars.githubusercontent.com/u/2");
         charlie = userService.registerUser(3L, "charlie", "Charlie", "https://avatars.githubusercontent.com/u/3");
@@ -123,11 +144,14 @@ class ProjectServiceTest {
     }
 
     @Test
-    void deleteProjectRemovesProjectAndRejectsMissingProject() {
+    void deleteProjectRemovesProjectCascadesDeploymentsAndRejectsMissingProject() {
         Project project = projectService.createProject(orgA.id(), alice.id(), "App", "https://github.com/acme/app");
+        Deployment deployment = deploymentService.createDeployment(project.id(), alice.id(), 42, "deadbeef");
 
         projectService.deleteProject(orgA.id(), alice.id(), project.id());
+
         assertTrue(projectService.listProjects(orgA.id(), alice.id()).isEmpty());
+        assertTrue(deploymentRepository.findById(deployment.id()).isEmpty());
 
         DomainException secondDelete = assertThrows(
                 DomainException.class,
@@ -175,5 +199,20 @@ class ProjectServiceTest {
                 () -> projectService.createProject(orgA.id(), alice.id(), "App", "--upload-pack=evil"));
         assertThrows(IllegalArgumentException.class,
                 () -> projectService.createProject(orgA.id(), alice.id(), "App", "https://github.com/acme/.."));
+    }
+
+    @Test
+    void databaseUniqueConstraintRejectsDuplicateRepoPerOrg() {
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        projectRepository.saveAndFlush(
+                new ProjectEntity(UUID.randomUUID(), orgA.id(), "App 1", "https://github.com/acme/dup", now)
+        );
+
+        assertThrows(
+                DataIntegrityViolationException.class,
+                () -> projectRepository.saveAndFlush(
+                        new ProjectEntity(UUID.randomUUID(), orgA.id(), "App 2", "https://github.com/acme/dup", now)
+                )
+        );
     }
 }
