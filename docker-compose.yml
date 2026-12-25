@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: prdeploy-postgres
+    environment:
+      POSTGRES_DB: ${DB_NAME:-prdeploy}
+      POSTGRES_USER: ${DB_USERNAME:-prdeploy}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-prdeploy}
+    ports:
+      - "${DB_PORT:-5433}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/postgres/init-test-db.sql:/docker-entrypoint-initdb.d/01-init-test-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USERNAME:-prdeploy} -d ${DB_NAME:-prdeploy}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  postgres_data:
