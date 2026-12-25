@@ -85,16 +85,14 @@ public class DeploymentService {
             if (current == null) {
                 throw DomainException.notFound("Deployment not found");
             }
-            if (current.status() != DeploymentStatus.PENDING_APPROVAL) {
-                throw DomainException.conflict("Only pending deployments can be approved");
-            }
+            DeploymentStatus nextStatus = current.status().transitionTo(DeploymentStatus.QUEUED);
 
             Deployment updated = new Deployment(
                     current.id(),
                     current.projectId(),
                     current.prNumber(),
                     current.commitSha(),
-                    DeploymentStatus.QUEUED,
+                    nextStatus,
                     current.requestedBy(),
                     callerId,
                     current.previewUrl(),
@@ -116,16 +114,14 @@ public class DeploymentService {
             if (current == null) {
                 throw DomainException.notFound("Deployment not found");
             }
-            if (current.status() != DeploymentStatus.PENDING_APPROVAL) {
-                throw DomainException.conflict("Only pending deployments can be rejected");
-            }
+            DeploymentStatus nextStatus = current.status().transitionTo(DeploymentStatus.REJECTED);
 
             Deployment updated = new Deployment(
                     current.id(),
                     current.projectId(),
                     current.prNumber(),
                     current.commitSha(),
-                    DeploymentStatus.REJECTED,
+                    nextStatus,
                     current.requestedBy(),
                     current.approvedBy(),
                     current.previewUrl(),
