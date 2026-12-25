@@ -1,15 +1,13 @@
 package com.prdeploy;
 
 import java.time.Instant;
-import java.util.Comparator;
-import java.util.HashMap;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
-import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class ProjectService {
@@ -26,13 +24,14 @@ public class ProjectService {
     }
 
     private final OrganizationService organizationService;
-    private final Object lock = new Object();
-    private final Map<UUID, Project> projectsById = new HashMap<>();
+    private final ProjectRepository projectRepository;
 
-    public ProjectService(OrganizationService organizationService) {
+    public ProjectService(OrganizationService organizationService, ProjectRepository projectRepository) {
         this.organizationService = organizationService;
+        this.projectRepository = projectRepository;
     }
 
+    @Transactional
     public Project createProject(UUID orgId, UUID callerId, String name, String repoUrl) {
         organizationService.requireAdmin(orgId, callerId);
         if (name == null || name.isBlank()) {
@@ -42,43 +41,59 @@ public class ProjectService {
         String cleanName = name.trim();
         String cleanRepoUrl = normalizeRepoUrl(repoUrl);
 
-        synchronized (lock) {
-            boolean duplicate = projectsById.values().stream()
-                    .anyMatch(project -> project.organizationId().equals(orgId)
-                            && project.repoUrl().equals(cleanRepoUrl));
-            if (duplicate) {
-                throw DomainException.conflict("Project with this repository URL already exists in the organization");
-            }
-
-            Project project = new Project(UUID.randomUUID(), orgId, cleanName, cleanRepoUrl, Instant.now());
-            projectsById.put(project.id(), project);
-            return project;
+        if (projectRepository.existsByOrganizationIdAndRepoUrl(orgId, cleanRepoUrl)) {
+            throw DomainException.conflict("Project with this repository URL already exists in the organization");
         }
+
+        ProjectEntity entity = new ProjectEntity(
+                UUID.randomUUID(),
+                orgId,
+                cleanName,
+                cleanRepoUrl,
+                Instant.now().truncatedTo(ChronoUnit.MICROS)
+        );
+        return projectRepository.save(entity).toProject();
     }
 
+    @Transactional(readOnly = true)
     public List<Project> listProjects(UUID orgId, UUID callerId) {
         organizationService.requireMember(orgId, callerId);
-        synchronized (lock) {
-            return projectsById.values().stream()
-                    .filter(project -> project.organizationId().equals(orgId))
-                    .sorted(Comparator.comparing(Project::createdAt))
-                    .toList();
-        }
+        return projectRepository.findByOrganizationIdOrderByCreatedAtAscIdAsc(orgId).stream()
+                .map(ProjectEntity::toProject)
+                .toList();
     }
 
+    @Transactional
     public void deleteProject(UUID orgId, UUID callerId, UUID projectId) {
         organizationService.requireAdmin(orgId, callerId);
-        synchronized (lock) {
-            Project project = projectsById.get(projectId);
-            if (project == null || !project.organizationId().equals(orgId)) {
-                throw DomainException.notFound("Project not found");
-            }
-            projectsById.remove(projectId);
+        if (projectId == null) {
+            throw DomainException.notFound("Project not found");
         }
+        ProjectEntity project = projectRepository.findByIdAndOrganizationId(projectId, orgId)
+                .orElseThrow(() -> DomainException.notFound("Project not found"));
+        projectRepository.delete(project);
     }
 
+    @Transactional(readOnly = true)
     public ProjectAccess requireProjectAccess(UUID projectId, UUID callerId) {
-        Project project = findById(projectId)
+        return loadProjectAccess(projectId, callerId);
+    }
+
+    @Transactional(readOnly = true)
+    public Project requireProjectAdmin(UUID projectId, UUID callerId) {
+        ProjectAccess access = loadProjectAccess(projectId, callerId);
+        if (access.role() != OrgRole.ADMIN) {
+            throw DomainException.forbidden("Admin role required");
+        }
+        return access.project();
+    }
+
+    private ProjectAccess loadProjectAccess(UUID projectId, UUID callerId) {
+        if (projectId == null) {
+            throw DomainException.notFound("Project not found");
+        }
+        Project project = projectRepository.findById(projectId)
+                .map(ProjectEntity::toProject)
                 .orElseThrow(() -> DomainException.notFound("Project not found"));
         try {
             OrganizationMember membership = organizationService.requireMember(project.organizationId(), callerId);
@@ -88,23 +103,6 @@ public class ProjectService {
                 throw DomainException.notFound("Project not found");
             }
             throw ex;
-        }
-    }
-
-    public Project requireProjectAdmin(UUID projectId, UUID callerId) {
-        ProjectAccess access = requireProjectAccess(projectId, callerId);
-        if (access.role() != OrgRole.ADMIN) {
-            throw DomainException.forbidden("Admin role required");
-        }
-        return access.project();
-    }
-
-    private Optional<Project> findById(UUID projectId) {
-        if (projectId == null) {
-            return Optional.empty();
-        }
-        synchronized (lock) {
-            return Optional.ofNullable(projectsById.get(projectId));
         }
     }
 

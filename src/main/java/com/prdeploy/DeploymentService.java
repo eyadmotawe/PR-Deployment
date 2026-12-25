@@ -1,15 +1,13 @@
 package com.prdeploy;
 
 import java.time.Instant;
-import java.util.Comparator;
-import java.util.HashMap;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
-import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class DeploymentService {
@@ -19,13 +17,14 @@ public class DeploymentService {
     private static final Pattern COMMIT_SHA = Pattern.compile(COMMIT_SHA_PATTERN);
 
     private final ProjectService projectService;
-    private final Object lock = new Object();
-    private final Map<UUID, Deployment> deploymentsById = new HashMap<>();
+    private final DeploymentRepository deploymentRepository;
 
-    public DeploymentService(ProjectService projectService) {
+    public DeploymentService(ProjectService projectService, DeploymentRepository deploymentRepository) {
         this.projectService = projectService;
+        this.deploymentRepository = deploymentRepository;
     }
 
+    @Transactional
     public Deployment createDeployment(UUID projectId, UUID callerId, int prNumber, String commitSha) {
         ProjectService.ProjectAccess access = projectService.requireProjectAccess(projectId, callerId);
         if (prNumber <= 0) {
@@ -39,7 +38,7 @@ public class DeploymentService {
                 : DeploymentStatus.PENDING_APPROVAL;
         UUID approvedBy = autoApproved ? callerId : null;
 
-        Deployment deployment = new Deployment(
+        DeploymentEntity entity = new DeploymentEntity(
                 UUID.randomUUID(),
                 projectId,
                 prNumber,
@@ -49,110 +48,67 @@ public class DeploymentService {
                 approvedBy,
                 null,
                 null,
-                Instant.now()
+                Instant.now().truncatedTo(ChronoUnit.MICROS)
         );
-
-        synchronized (lock) {
-            deploymentsById.put(deployment.id(), deployment);
-            return deployment;
-        }
+        return deploymentRepository.save(entity).toDeployment();
     }
 
+    @Transactional(readOnly = true)
     public List<Deployment> listByProject(UUID projectId, UUID callerId) {
         projectService.requireProjectAccess(projectId, callerId);
-        synchronized (lock) {
-            return deploymentsById.values().stream()
-                    .filter(deployment -> deployment.projectId().equals(projectId))
-                    .sorted(Comparator.comparing(Deployment::createdAt).reversed())
-                    .toList();
-        }
+        return deploymentRepository.findByProjectIdOrderByCreatedAtDescIdDesc(projectId).stream()
+                .map(DeploymentEntity::toDeployment)
+                .toList();
     }
 
+    @Transactional(readOnly = true)
     public Deployment getDeployment(UUID deploymentId, UUID callerId) {
-        Deployment deployment = findById(deploymentId)
-                .orElseThrow(() -> DomainException.notFound("Deployment not found"));
-        requireDeploymentAccess(deployment.projectId(), callerId);
-        return deployment;
-    }
-
-    public Deployment approve(UUID deploymentId, UUID callerId) {
-        Deployment snapshot = findById(deploymentId)
-                .orElseThrow(() -> DomainException.notFound("Deployment not found"));
-        requireDeploymentAdmin(snapshot.projectId(), callerId);
-
-        synchronized (lock) {
-            Deployment current = deploymentsById.get(deploymentId);
-            if (current == null) {
-                throw DomainException.notFound("Deployment not found");
-            }
-            DeploymentStatus nextStatus = current.status().transitionTo(DeploymentStatus.QUEUED);
-
-            Deployment updated = new Deployment(
-                    current.id(),
-                    current.projectId(),
-                    current.prNumber(),
-                    current.commitSha(),
-                    nextStatus,
-                    current.requestedBy(),
-                    callerId,
-                    current.previewUrl(),
-                    current.buildLogs(),
-                    current.createdAt()
-            );
-            deploymentsById.put(deploymentId, updated);
-            return updated;
-        }
-    }
-
-    public Deployment reject(UUID deploymentId, UUID callerId) {
-        Deployment snapshot = findById(deploymentId)
-                .orElseThrow(() -> DomainException.notFound("Deployment not found"));
-        requireDeploymentAdmin(snapshot.projectId(), callerId);
-
-        synchronized (lock) {
-            Deployment current = deploymentsById.get(deploymentId);
-            if (current == null) {
-                throw DomainException.notFound("Deployment not found");
-            }
-            DeploymentStatus nextStatus = current.status().transitionTo(DeploymentStatus.REJECTED);
-
-            Deployment updated = new Deployment(
-                    current.id(),
-                    current.projectId(),
-                    current.prNumber(),
-                    current.commitSha(),
-                    nextStatus,
-                    current.requestedBy(),
-                    current.approvedBy(),
-                    current.previewUrl(),
-                    current.buildLogs(),
-                    current.createdAt()
-            );
-            deploymentsById.put(deploymentId, updated);
-            return updated;
-        }
-    }
-
-    public void deleteDeployment(UUID deploymentId, UUID callerId) {
-        Deployment snapshot = findById(deploymentId)
-                .orElseThrow(() -> DomainException.notFound("Deployment not found"));
-        requireDeploymentAdmin(snapshot.projectId(), callerId);
-
-        synchronized (lock) {
-            Deployment removed = deploymentsById.remove(deploymentId);
-            if (removed == null) {
-                throw DomainException.notFound("Deployment not found");
-            }
-        }
-    }
-
-    private Optional<Deployment> findById(UUID deploymentId) {
         if (deploymentId == null) {
-            return Optional.empty();
+            throw DomainException.notFound("Deployment not found");
         }
-        synchronized (lock) {
-            return Optional.ofNullable(deploymentsById.get(deploymentId));
+        DeploymentEntity entity = deploymentRepository.findById(deploymentId)
+                .orElseThrow(() -> DomainException.notFound("Deployment not found"));
+        requireDeploymentAccess(entity.getProjectId(), callerId);
+        return entity.toDeployment();
+    }
+
+    @Transactional
+    public Deployment approve(UUID deploymentId, UUID callerId) {
+        if (deploymentId == null) {
+            throw DomainException.notFound("Deployment not found");
         }
+        DeploymentEntity entity = deploymentRepository.findByIdForUpdate(deploymentId)
+                .orElseThrow(() -> DomainException.notFound("Deployment not found"));
+        requireDeploymentAdmin(entity.getProjectId(), callerId);
+
+        entity.transitionTo(DeploymentStatus.QUEUED);
+        entity.setApprovedBy(callerId);
+        return entity.toDeployment();
+    }
+
+    @Transactional
+    public Deployment reject(UUID deploymentId, UUID callerId) {
+        if (deploymentId == null) {
+            throw DomainException.notFound("Deployment not found");
+        }
+        DeploymentEntity entity = deploymentRepository.findByIdForUpdate(deploymentId)
+                .orElseThrow(() -> DomainException.notFound("Deployment not found"));
+        requireDeploymentAdmin(entity.getProjectId(), callerId);
+
+        entity.transitionTo(DeploymentStatus.REJECTED);
+        return entity.toDeployment();
+    }
+
+    @Transactional
+    public void deleteDeployment(UUID deploymentId, UUID callerId) {
+        if (deploymentId == null) {
+            throw DomainException.notFound("Deployment not found");
+        }
+        DeploymentEntity entity = deploymentRepository.findByIdForUpdate(deploymentId)
+                .orElseThrow(() -> DomainException.notFound("Deployment not found"));
+        requireDeploymentAdmin(entity.getProjectId(), callerId);
+
+        deploymentRepository.delete(entity);
     }
 
     private void requireDeploymentAccess(UUID projectId, UUID callerId) {

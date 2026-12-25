@@ -1,14 +1,12 @@
 package com.prdeploy;
 
 import java.time.Instant;
-import java.util.Comparator;
-import java.util.HashMap;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
-import java.util.Objects;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class OrganizationService {
@@ -34,14 +32,20 @@ public class OrganizationService {
     }
 
     private final UserService userService;
-    private final Object lock = new Object();
-    private final Map<UUID, Organization> orgsById = new HashMap<>();
-    private final Map<UUID, Map<UUID, OrganizationMember>> membersByOrgId = new HashMap<>();
+    private final OrganizationRepository organizationRepository;
+    private final OrganizationMemberRepository memberRepository;
 
-    public OrganizationService(UserService userService) {
+    public OrganizationService(
+            UserService userService,
+            OrganizationRepository organizationRepository,
+            OrganizationMemberRepository memberRepository
+    ) {
         this.userService = userService;
+        this.organizationRepository = organizationRepository;
+        this.memberRepository = memberRepository;
     }
 
+    @Transactional
     public Organization createOrganization(User creator, String name, String slug) {
         if (creator == null) {
             throw new IllegalArgumentException("creator must not be null");
@@ -56,179 +60,160 @@ public class OrganizationService {
         String cleanName = name.trim();
         String cleanSlug = slug.trim().toLowerCase(Locale.ROOT);
 
-        synchronized (lock) {
-            boolean slugTaken = orgsById.values().stream()
-                    .anyMatch(org -> org.slug().equals(cleanSlug));
-            if (slugTaken) {
-                throw DomainException.conflict("Organization slug already exists");
-            }
-
-            Instant now = Instant.now();
-            Organization org = new Organization(UUID.randomUUID(), cleanName, cleanSlug, now);
-            OrganizationMember founder = new OrganizationMember(org.id(), creator.id(), OrgRole.ADMIN, now);
-
-            orgsById.put(org.id(), org);
-            Map<UUID, OrganizationMember> members = new HashMap<>();
-            members.put(creator.id(), founder);
-            membersByOrgId.put(org.id(), members);
-
-            return org;
+        if (organizationRepository.existsBySlug(cleanSlug)) {
+            throw DomainException.conflict("Organization slug already exists");
         }
+
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        OrganizationEntity org = new OrganizationEntity(UUID.randomUUID(), cleanName, cleanSlug, now);
+        organizationRepository.saveAndFlush(org);
+
+        OrganizationMemberEntity founder = new OrganizationMemberEntity(org.getId(), creator.id(), OrgRole.ADMIN, now);
+        memberRepository.save(founder);
+
+        return org.toOrganization();
     }
 
+    @Transactional(readOnly = true)
     public List<Organization> listForUser(UUID userId) {
         if (userId == null) {
             return List.of();
         }
-        synchronized (lock) {
-            return membersByOrgId.entrySet().stream()
-                    .filter(entry -> entry.getValue().containsKey(userId))
-                    .map(entry -> orgsById.get(entry.getKey()))
-                    .filter(Objects::nonNull)
-                    .sorted(Comparator.comparing(Organization::createdAt))
-                    .toList();
-        }
+        return organizationRepository.findAllByMemberUserId(userId).stream()
+                .map(OrganizationEntity::toOrganization)
+                .toList();
     }
 
+    @Transactional(readOnly = true)
     public OrganizationDetail getOrganization(UUID orgId, UUID callerId) {
-        synchronized (lock) {
-            OrganizationMember caller = requireMemberLocked(orgId, callerId);
-            Organization org = orgsById.get(orgId);
-            List<MemberView> members = membersByOrgId.get(orgId).values().stream()
-                    .sorted(Comparator.comparing(OrganizationMember::createdAt))
-                    .map(this::toMemberView)
-                    .toList();
-            return new OrganizationDetail(
-                    org.id(),
-                    org.name(),
-                    org.slug(),
-                    org.createdAt(),
-                    caller.role(),
-                    members
-            );
-        }
+        OrganizationMemberEntity caller = requireMemberEntity(orgId, callerId);
+        OrganizationEntity org = organizationRepository.findById(orgId)
+                .orElseThrow(() -> DomainException.notFound("Organization not found"));
+        List<MemberView> members = memberRepository.findMemberViewsByOrganizationId(orgId);
+        return new OrganizationDetail(
+                org.getId(),
+                org.getName(),
+                org.getSlug(),
+                org.getCreatedAt(),
+                caller.getRole(),
+                members
+        );
     }
 
+    @Transactional
     public MemberView addMember(UUID orgId, UUID callerId, String username, OrgRole role) {
         if (role == null) {
             throw new IllegalArgumentException("role must not be null");
         }
-        String normalizedUsername = username == null ? null : username.trim();
-        synchronized (lock) {
-            requireAdminLocked(orgId, callerId);
-            User target = userService.findByUsername(normalizedUsername)
-                    .orElseThrow(() -> DomainException.notFound("User not found"));
+        requireAdminEntity(orgId, callerId);
 
-            Map<UUID, OrganizationMember> members = membersByOrgId.get(orgId);
-            if (members.containsKey(target.id())) {
-                throw DomainException.conflict("User is already a member of this organization");
-            }
+        User target = userService.findByUsername(username)
+                .orElseThrow(() -> DomainException.notFound("User not found"));
 
-            OrganizationMember added = new OrganizationMember(orgId, target.id(), role, Instant.now());
-            members.put(target.id(), added);
-            return new MemberView(
-                    target.id(),
-                    target.username(),
-                    target.displayName(),
-                    target.avatarUrl(),
-                    added.role(),
-                    added.createdAt()
-            );
+        if (memberRepository.existsByOrganizationIdAndUserId(orgId, target.id())) {
+            throw DomainException.conflict("User is already a member of this organization");
         }
+
+        OrganizationMemberEntity added = new OrganizationMemberEntity(
+                orgId,
+                target.id(),
+                role,
+                Instant.now().truncatedTo(ChronoUnit.MICROS)
+        );
+        memberRepository.save(added);
+        return new MemberView(
+                target.id(),
+                target.username(),
+                target.displayName(),
+                target.avatarUrl(),
+                added.getRole(),
+                added.getCreatedAt()
+        );
     }
 
+    @Transactional
     public MemberView updateMemberRole(UUID orgId, UUID callerId, UUID targetUserId, OrgRole newRole) {
         if (newRole == null) {
             throw new IllegalArgumentException("role must not be null");
         }
-        synchronized (lock) {
-            requireAdminLocked(orgId, callerId);
-            Map<UUID, OrganizationMember> members = membersByOrgId.get(orgId);
-            OrganizationMember existing = members.get(targetUserId);
-            if (existing == null) {
-                throw DomainException.notFound("Organization member not found");
-            }
-            if (existing.role() == OrgRole.ADMIN && newRole != OrgRole.ADMIN && countAdmins(members) <= 1) {
-                throw DomainException.conflict("Cannot demote the last admin of an organization");
-            }
+        lockOrganization(orgId);
+        requireAdminEntity(orgId, callerId);
 
-            OrganizationMember updated = new OrganizationMember(
-                    existing.organizationId(),
-                    existing.userId(),
-                    newRole,
-                    existing.createdAt()
-            );
-            members.put(targetUserId, updated);
-            return toMemberView(updated);
+        if (targetUserId == null) {
+            throw DomainException.notFound("Organization member not found");
         }
-    }
+        OrganizationMemberEntity existing = memberRepository.findByOrganizationIdAndUserId(orgId, targetUserId)
+                .orElseThrow(() -> DomainException.notFound("Organization member not found"));
 
-    public void removeMember(UUID orgId, UUID callerId, UUID targetUserId) {
-        synchronized (lock) {
-            requireAdminLocked(orgId, callerId);
-            Map<UUID, OrganizationMember> members = membersByOrgId.get(orgId);
-            OrganizationMember existing = members.get(targetUserId);
-            if (existing == null) {
-                throw DomainException.notFound("Organization member not found");
-            }
-            if (existing.role() == OrgRole.ADMIN && countAdmins(members) <= 1) {
-                throw DomainException.conflict("Cannot remove the last admin of an organization");
-            }
-            members.remove(targetUserId);
+        if (existing.getRole() == OrgRole.ADMIN
+                && newRole != OrgRole.ADMIN
+                && memberRepository.countByOrganizationIdAndRole(orgId, OrgRole.ADMIN) <= 1) {
+            throw DomainException.conflict("Cannot demote the last admin of an organization");
         }
-    }
 
-    public OrganizationMember requireMember(UUID orgId, UUID userId) {
-        synchronized (lock) {
-            return requireMemberLocked(orgId, userId);
-        }
-    }
-
-    public OrganizationMember requireAdmin(UUID orgId, UUID userId) {
-        synchronized (lock) {
-            return requireAdminLocked(orgId, userId);
-        }
-    }
-
-    private OrganizationMember requireMemberLocked(UUID orgId, UUID userId) {
-        if (orgId == null || userId == null) {
-            throw DomainException.notFound("Organization not found");
-        }
-        Map<UUID, OrganizationMember> members = membersByOrgId.get(orgId);
-        if (members == null) {
-            throw DomainException.notFound("Organization not found");
-        }
-        OrganizationMember member = members.get(userId);
-        if (member == null) {
-            throw DomainException.notFound("Organization not found");
-        }
-        return member;
-    }
-
-    private OrganizationMember requireAdminLocked(UUID orgId, UUID userId) {
-        OrganizationMember member = requireMemberLocked(orgId, userId);
-        if (member.role() != OrgRole.ADMIN) {
-            throw DomainException.forbidden("Admin role required");
-        }
-        return member;
-    }
-
-    private long countAdmins(Map<UUID, OrganizationMember> members) {
-        return members.values().stream()
-                .filter(member -> member.role() == OrgRole.ADMIN)
-                .count();
-    }
-
-    private MemberView toMemberView(OrganizationMember member) {
-        User user = userService.findById(member.userId())
-                .orElseThrow(() -> new IllegalStateException("User missing for member " + member.userId()));
+        existing.setRole(newRole);
+        User user = userService.findById(existing.getUserId())
+                .orElseThrow(() -> new IllegalStateException("User missing for member " + existing.getUserId()));
         return new MemberView(
                 user.id(),
                 user.username(),
                 user.displayName(),
                 user.avatarUrl(),
-                member.role(),
-                member.createdAt()
+                existing.getRole(),
+                existing.getCreatedAt()
         );
+    }
+
+    @Transactional
+    public void removeMember(UUID orgId, UUID callerId, UUID targetUserId) {
+        lockOrganization(orgId);
+        requireAdminEntity(orgId, callerId);
+
+        if (targetUserId == null) {
+            throw DomainException.notFound("Organization member not found");
+        }
+        OrganizationMemberEntity existing = memberRepository.findByOrganizationIdAndUserId(orgId, targetUserId)
+                .orElseThrow(() -> DomainException.notFound("Organization member not found"));
+
+        if (existing.getRole() == OrgRole.ADMIN
+                && memberRepository.countByOrganizationIdAndRole(orgId, OrgRole.ADMIN) <= 1) {
+            throw DomainException.conflict("Cannot remove the last admin of an organization");
+        }
+
+        memberRepository.delete(existing);
+    }
+
+    @Transactional(readOnly = true)
+    public OrganizationMember requireMember(UUID orgId, UUID userId) {
+        return requireMemberEntity(orgId, userId).toOrganizationMember();
+    }
+
+    @Transactional(readOnly = true)
+    public OrganizationMember requireAdmin(UUID orgId, UUID userId) {
+        return requireAdminEntity(orgId, userId).toOrganizationMember();
+    }
+
+    private void lockOrganization(UUID orgId) {
+        if (orgId == null) {
+            throw DomainException.notFound("Organization not found");
+        }
+        organizationRepository.findByIdForUpdate(orgId)
+                .orElseThrow(() -> DomainException.notFound("Organization not found"));
+    }
+
+    private OrganizationMemberEntity requireMemberEntity(UUID orgId, UUID userId) {
+        if (orgId == null || userId == null) {
+            throw DomainException.notFound("Organization not found");
+        }
+        return memberRepository.findByOrganizationIdAndUserId(orgId, userId)
+                .orElseThrow(() -> DomainException.notFound("Organization not found"));
+    }
+
+    private OrganizationMemberEntity requireAdminEntity(UUID orgId, UUID userId) {
+        OrganizationMemberEntity member = requireMemberEntity(orgId, userId);
+        if (member.getRole() != OrgRole.ADMIN) {
+            throw DomainException.forbidden("Admin role required");
+        }
+        return member;
     }
 }

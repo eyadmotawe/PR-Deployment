@@ -1,13 +1,13 @@
 package com.prdeploy;
 
 import java.time.Instant;
-import java.util.HashMap;
-import java.util.Map;
+import java.time.temporal.ChronoUnit;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import org.springframework.security.oauth2.core.user.OAuth2User;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class UserService {
@@ -16,81 +16,60 @@ public class UserService {
 
     private static final Pattern USERNAME = Pattern.compile(USERNAME_PATTERN);
 
-    private final Object lock = new Object();
-    private final Map<Long, User> usersByGithubId = new HashMap<>();
+    private final UserRepository userRepository;
 
+    public UserService(UserRepository userRepository) {
+        this.userRepository = userRepository;
+    }
+
+    @Transactional
     public User registerUser(long githubId, String username, String displayName, String avatarUrl) {
         String cleanUsername = normalizeUsername(username);
         String cleanDisplayName = normalizeDisplayName(displayName);
 
-        synchronized (lock) {
-            if (usersByGithubId.containsKey(githubId)) {
-                throw DomainException.conflict("User has already completed onboarding");
-            }
-            boolean usernameTaken = usersByGithubId.values().stream()
-                    .anyMatch(existing -> existing.username().equalsIgnoreCase(cleanUsername));
-            if (usernameTaken) {
-                throw DomainException.conflict("Username is already taken");
-            }
-
-            User created = new User(
-                    UUID.randomUUID(),
-                    githubId,
-                    cleanUsername,
-                    cleanDisplayName,
-                    avatarUrl,
-                    Instant.now()
-            );
-            usersByGithubId.put(githubId, created);
-            return created;
+        if (userRepository.existsByGithubId(githubId)) {
+            throw DomainException.conflict("User has already completed onboarding");
         }
+        if (userRepository.existsByUsernameIgnoreCase(cleanUsername)) {
+            throw DomainException.conflict("Username is already taken");
+        }
+
+        UserEntity entity = new UserEntity(
+                UUID.randomUUID(),
+                githubId,
+                cleanUsername,
+                cleanDisplayName,
+                avatarUrl,
+                Instant.now().truncatedTo(ChronoUnit.MICROS)
+        );
+        return userRepository.save(entity).toUser();
     }
 
+    @Transactional
     public void syncAvatarIfExists(long githubId, String avatarUrl) {
-        synchronized (lock) {
-            User existing = usersByGithubId.get(githubId);
-            if (existing == null) {
-                return;
-            }
-            User updated = new User(
-                    existing.id(),
-                    existing.githubId(),
-                    existing.username(),
-                    existing.displayName(),
-                    avatarUrl,
-                    existing.createdAt()
-            );
-            usersByGithubId.put(githubId, updated);
-        }
+        userRepository.findByGithubId(githubId)
+                .ifPresent(entity -> entity.setAvatarUrl(avatarUrl));
     }
 
+    @Transactional(readOnly = true)
     public Optional<User> findByGithubId(long githubId) {
-        synchronized (lock) {
-            return Optional.ofNullable(usersByGithubId.get(githubId));
-        }
+        return userRepository.findByGithubId(githubId).map(UserEntity::toUser);
     }
 
+    @Transactional(readOnly = true)
     public Optional<User> findById(UUID id) {
         if (id == null) {
             return Optional.empty();
         }
-        synchronized (lock) {
-            return usersByGithubId.values().stream()
-                    .filter(user -> user.id().equals(id))
-                    .findFirst();
-        }
+        return userRepository.findById(id).map(UserEntity::toUser);
     }
 
+    @Transactional(readOnly = true)
     public Optional<User> findByUsername(String username) {
         if (username == null || username.isBlank()) {
             return Optional.empty();
         }
-        String trimmed = username.trim();
-        synchronized (lock) {
-            return usersByGithubId.values().stream()
-                    .filter(user -> user.username().equalsIgnoreCase(trimmed))
-                    .findFirst();
-        }
+        return userRepository.findByUsernameIgnoreCase(username.trim()).map(UserEntity::toUser);
     }
 
     public long requireGithubId(OAuth2User principal) {
@@ -104,9 +83,11 @@ public class UserService {
         return idAttr.longValue();
     }
 
+    @Transactional(readOnly = true)
     public User requireUser(OAuth2User principal) {
         long githubId = requireGithubId(principal);
-        return findByGithubId(githubId)
+        return userRepository.findByGithubId(githubId)
+                .map(UserEntity::toUser)
                 .orElseThrow(() -> DomainException.forbidden("Account onboarding required"));
     }
 
