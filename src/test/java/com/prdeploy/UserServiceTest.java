@@ -18,44 +18,79 @@ class UserServiceTest {
     }
 
     @Test
-    void upsertFromGitHubCreatesNewUser() {
-        User created = userService.upsertFromGitHub(101L, "octocat", "https://avatars.githubusercontent.com/u/101");
+    void registerUserCreatesUserAndTrimsFields() {
+        User created = userService.registerUser(
+                101L,
+                " octocat ",
+                "  The Octocat  ",
+                "https://avatars.githubusercontent.com/u/101"
+        );
 
         assertNotNull(created.id());
         assertNotNull(created.createdAt());
         assertEquals(101L, created.githubId());
         assertEquals("octocat", created.username());
+        assertEquals("The Octocat", created.displayName());
         assertEquals("https://avatars.githubusercontent.com/u/101", created.avatarUrl());
         assertEquals(created, userService.findByGithubId(101L).orElseThrow());
         assertEquals(created, userService.findById(created.id()).orElseThrow());
     }
 
     @Test
-    void upsertFromGitHubUpdatesProfileWhilePreservingIdAndCreatedAt() {
-        User first = userService.upsertFromGitHub(202L, "old-name", "https://example.com/old.png");
+    void registerUserRejectsDuplicateGithubId() {
+        userService.registerUser(101L, "alice", "Alice", null);
 
-        User updated = userService.upsertFromGitHub(202L, "new-name", "https://example.com/new.png");
-
-        assertEquals(first.id(), updated.id());
-        assertEquals(first.createdAt(), updated.createdAt());
-        assertEquals("new-name", updated.username());
-        assertEquals("https://example.com/new.png", updated.avatarUrl());
-        assertEquals(updated, userService.findByGithubId(202L).orElseThrow());
+        DomainException ex = assertThrows(
+                DomainException.class,
+                () -> userService.registerUser(101L, "alice-2", "Alice Two", null)
+        );
+        assertEquals(DomainException.Reason.CONFLICT, ex.reason());
     }
 
     @Test
-    void findByUsernameMatchesCaseInsensitively() {
-        User created = userService.upsertFromGitHub(303L, "OctoCat", null);
+    void registerUserRejectsDuplicateUsernameCaseInsensitively() {
+        userService.registerUser(101L, "OctoCat", "Alice", null);
+
+        DomainException ex = assertThrows(
+                DomainException.class,
+                () -> userService.registerUser(202L, "octocat", "Bob", null)
+        );
+        assertEquals(DomainException.Reason.CONFLICT, ex.reason());
+    }
+
+    @Test
+    void syncAvatarIfExistsUpdatesOnlyAvatarAndIgnoresUnknownGithubId() {
+        User first = userService.registerUser(202L, "alice", "Alice Smith", "https://example.com/old.png");
+
+        userService.syncAvatarIfExists(202L, "https://example.com/new.png");
+        userService.syncAvatarIfExists(999L, "https://example.com/ignored.png");
+
+        User updated = userService.findByGithubId(202L).orElseThrow();
+        assertEquals(first.id(), updated.id());
+        assertEquals(first.createdAt(), updated.createdAt());
+        assertEquals("alice", updated.username());
+        assertEquals("Alice Smith", updated.displayName());
+        assertEquals("https://example.com/new.png", updated.avatarUrl());
+        assertTrue(userService.findByGithubId(999L).isEmpty());
+    }
+
+    @Test
+    void findByUsernameMatchesCaseInsensitivelyAndTrims() {
+        User created = userService.registerUser(303L, "OctoCat", "Octo Cat", null);
 
         assertEquals(created, userService.findByUsername("octocat").orElseThrow());
-        assertEquals(created, userService.findByUsername("OCTOCAT").orElseThrow());
+        assertEquals(created, userService.findByUsername("  OCTOCAT  ").orElseThrow());
         assertTrue(userService.findByUsername("nobody").isEmpty());
         assertTrue(userService.findByUsername("   ").isEmpty());
         assertTrue(userService.findByUsername(null).isEmpty());
     }
 
     @Test
-    void upsertFromGitHubRejectsBlankUsername() {
-        assertThrows(IllegalArgumentException.class, () -> userService.upsertFromGitHub(404L, "  ", null));
+    void registerUserRejectsInvalidUsernameAndBlankDisplayName() {
+        assertThrows(IllegalArgumentException.class, () -> userService.registerUser(401L, "  ", "Alice", null));
+        assertThrows(IllegalArgumentException.class, () -> userService.registerUser(402L, "a", "Alice", null));
+        assertThrows(IllegalArgumentException.class, () -> userService.registerUser(403L, "-bad", "Alice", null));
+        assertThrows(IllegalArgumentException.class, () -> userService.registerUser(404L, "bad user", "Alice", null));
+        assertThrows(IllegalArgumentException.class, () -> userService.registerUser(405L, "alice", "   ", null));
     }
 }

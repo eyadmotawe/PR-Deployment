@@ -14,6 +14,7 @@ import org.springframework.security.oauth2.core.OAuth2AuthenticationException;
 import org.springframework.security.oauth2.core.OAuth2Error;
 import org.springframework.security.oauth2.core.user.OAuth2User;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.AuthenticationSuccessHandler;
 import org.springframework.security.web.authentication.HttpStatusEntryPoint;
 import org.springframework.security.web.authentication.logout.HttpStatusReturningLogoutSuccessHandler;
 import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
@@ -55,7 +56,7 @@ public class SecurityConfig {
                 )
                 .oauth2Login(oauth2 -> oauth2
                         .userInfoEndpoint(userInfo -> userInfo.userService(oauth2UserService(userService)))
-                        .defaultSuccessUrl(frontendUrl + "/home", true)
+                        .successHandler(oauth2SuccessHandler(userService))
                 )
                 .logout(logout -> logout
                         .logoutUrl("/api/logout")
@@ -83,16 +84,28 @@ public class SecurityConfig {
         return request -> {
             OAuth2User oauth2User = delegate.loadUser(request);
             Number idAttr = oauth2User.getAttribute("id");
-            String username = oauth2User.getAttribute("login");
-            String avatarUrl = oauth2User.getAttribute("avatar_url");
-            if (idAttr == null || username == null) {
+            if (idAttr == null) {
                 throw new OAuth2AuthenticationException(
                         new OAuth2Error("invalid_user_info"),
-                        "Missing required GitHub user attributes"
+                        "Missing required GitHub user id"
                 );
             }
-            userService.upsertFromGitHub(idAttr.longValue(), username, avatarUrl);
+            String avatarUrl = oauth2User.getAttribute("avatar_url");
+            userService.syncAvatarIfExists(idAttr.longValue(), avatarUrl);
             return oauth2User;
+        };
+    }
+
+    private AuthenticationSuccessHandler oauth2SuccessHandler(UserService userService) {
+        return (request, response, authentication) -> {
+            String target = frontendUrl + "/onboarding";
+            if (authentication.getPrincipal() instanceof OAuth2User oauth2User) {
+                Number idAttr = oauth2User.getAttribute("id");
+                if (idAttr != null && userService.findByGithubId(idAttr.longValue()).isPresent()) {
+                    target = frontendUrl + "/home";
+                }
+            }
+            response.sendRedirect(target);
         };
     }
 }

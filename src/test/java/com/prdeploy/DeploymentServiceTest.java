@@ -29,9 +29,9 @@ class DeploymentServiceTest {
         projectService = new ProjectService(organizationService);
         deploymentService = new DeploymentService(projectService);
 
-        alice = userService.upsertFromGitHub(1L, "alice", "https://avatars.githubusercontent.com/u/1");
-        bob = userService.upsertFromGitHub(2L, "bob", "https://avatars.githubusercontent.com/u/2");
-        charlie = userService.upsertFromGitHub(3L, "charlie", "https://avatars.githubusercontent.com/u/3");
+        alice = userService.registerUser(1L, "alice", "Alice", "https://avatars.githubusercontent.com/u/1");
+        bob = userService.registerUser(2L, "bob", "Bob", "https://avatars.githubusercontent.com/u/2");
+        charlie = userService.registerUser(3L, "charlie", "Charlie", "https://avatars.githubusercontent.com/u/3");
 
         Organization org = organizationService.createOrganization(alice, "Acme", "acme");
         organizationService.addMember(org.id(), alice.id(), "bob", OrgRole.MEMBER);

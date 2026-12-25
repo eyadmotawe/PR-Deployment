@@ -38,7 +38,12 @@ class OrganizationControllerTest {
 
     private User createUser(String prefix) {
         long id = SEQ.incrementAndGet();
-        return userService.upsertFromGitHub(id, prefix + "-" + id, "https://avatars.githubusercontent.com/u/" + id);
+        return userService.registerUser(
+                id,
+                prefix + "-" + id,
+                prefix + " " + id,
+                "https://avatars.githubusercontent.com/u/" + id
+        );
     }
 
     private String uniqueSlug(String prefix) {
@@ -167,6 +172,7 @@ class OrganizationControllerTest {
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.userId").value(bob.id().toString()))
                 .andExpect(jsonPath("$.username").value(bob.username()))
+                .andExpect(jsonPath("$.displayName").value(bob.displayName()))
                 .andExpect(jsonPath("$.role").value("MEMBER"));
 
         mockMvc.perform(get("/api/orgs/{orgId}", org.id()).with(oauth(bob)))

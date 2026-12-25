@@ -16,6 +16,7 @@ public class OrganizationService {
     public record MemberView(
             UUID userId,
             String username,
+            String displayName,
             String avatarUrl,
             OrgRole role,
             Instant joinedAt
@@ -128,6 +129,7 @@ public class OrganizationService {
             return new MemberView(
                     target.id(),
                     target.username(),
+                    target.displayName(),
                     target.avatarUrl(),
                     added.role(),
                     added.createdAt()
@@ -223,6 +225,7 @@ public class OrganizationService {
         return new MemberView(
                 user.id(),
                 user.username(),
+                user.displayName(),
                 user.avatarUrl(),
                 member.role(),
                 member.createdAt()

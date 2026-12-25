@@ -2,14 +2,15 @@
 -- Reference DDL for Slices 1-2 (in-memory) and applied to PostgreSQL in Slice 3.
 
 CREATE TABLE IF NOT EXISTS users (
-    id          UUID PRIMARY KEY,
-    github_id   BIGINT NOT NULL UNIQUE,
-    username    TEXT NOT NULL,
-    avatar_url  TEXT,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    id           UUID PRIMARY KEY,
+    github_id    BIGINT NOT NULL UNIQUE,
+    username     TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    avatar_url   TEXT,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX IF NOT EXISTS idx_users_username_lower
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower
     ON users (LOWER(username));
 
 CREATE TABLE IF NOT EXISTS organizations (

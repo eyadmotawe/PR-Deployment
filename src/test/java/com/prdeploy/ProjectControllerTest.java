@@ -38,7 +38,12 @@ class ProjectControllerTest {
 
     private User createUser(String prefix) {
         long id = SEQ.incrementAndGet();
-        return userService.upsertFromGitHub(id, prefix + "-" + id, "https://avatars.githubusercontent.com/u/" + id);
+        return userService.registerUser(
+                id,
+                prefix + "-" + id,
+                prefix + " " + id,
+                "https://avatars.githubusercontent.com/u/" + id
+        );
     }
 
     private Organization createOrg(User owner, String prefix) {
