@@ -1,0 +1,77 @@
+/* Design Tokens - Generated via ui-ux-pro-max (PR Deploy / Dark Mode OLED / Density 7) */
+
+:root {
+  /* === SEMANTIC SURFACES & TEXT === */
+  --color-primary: #1E293B;
+  --color-on-primary: #FFFFFF;
+  --color-secondary: #334155;
+  --color-on-secondary: #FFFFFF;
+  --color-accent: #22C55E;
+  --color-accent-hover: #16A34A;
+  --color-on-accent: #0F172A;
+  --color-background: #0F172A;
+  --color-foreground: #F8FAFC;
+  --color-card: #1B2336;
+  --color-card-foreground: #F8FAFC;
+  --color-muted: #272F42;
+  --color-muted-foreground: #94A3B8;
+  --color-border: #475569;
+  --color-border-subtle: #2D3A4F;
+  --color-destructive: #EF4444;
+  --color-destructive-hover: #DC2626;
+  --color-on-destructive: #000000;
+  --color-ring: #FFFFFF;
+
+  /* === STATUS BADGE TOKENS (WCAG AA >= 4.5:1 ON DARK OLED) === */
+  --status-pending-bg: #451A03;
+  --status-pending-border: #F59E0B;
+  --status-pending-fg: #FDE68A;
+
+  --status-queued-bg: #0C4A6E;
+  --status-queued-border: #38BDF8;
+  --status-queued-fg: #BAE6FD;
+
+  --status-building-bg: #1E3A8A;
+  --status-building-border: #60A5FA;
+  --status-building-fg: #DBEAFE;
+
+  --status-ready-bg: #14532D;
+  --status-ready-border: #22C55E;
+  --status-ready-fg: #BBF7D0;
+
+  --status-failed-bg: #7F1D1D;
+  --status-failed-border: #EF4444;
+  --status-failed-fg: #FECACA;
+
+  --status-rejected-bg: #4C0519;
+  --status-rejected-border: #FB7185;
+  --status-rejected-fg: #FFE4E6;
+
+  --status-destroyed-bg: #1E293B;
+  --status-destroyed-border: #94A3B8;
+  --status-destroyed-fg: #CBD5E1;
+
+  /* === TYPOGRAPHY === */
+  --font-heading: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-body: "IBM Plex Sans", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+
+  /* === DENSITY 7 SPACING SCALE === */
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 16px;
+  --space-lg: 24px;
+  --space-xl: 32px;
+  --space-2xl: 48px;
+  --space-3xl: 64px;
+
+  /* === LAYOUT & ELEVATION === */
+  --sidebar-width: 264px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --z-sticky: 20;
+  --z-drawer: 40;
+  --z-modal: 100;
+  --transition-fast: 150ms ease;
+  --transition-base: 220ms ease;
+}
