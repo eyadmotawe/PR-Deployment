@@ -75,3 +75,60 @@ Decouple **authentication identity** (`github_id`) from **platform identity** (`
 - **GitHub handle vs. platform handle drift:** Because admins may associate teammates with their GitHub handle, the UI should show `display_name` and `avatar_url` alongside `username` to avoid human mix-ups.
 - **Public handle discovery:** Org admins can still tell whether a platform `username` exists (`404` vs `201`), which is acceptable when platform usernames are treated as public handles.
 
+---
+
+## 3. `@Async` Transaction-Commit Race & Long-Lived DB Connections (Slice 4)
+
+### Problem
+Two classic Spring concurrency bugs happen when triggering Docker builds from `@Transactional` service methods (`DeploymentService.createDeployment` and `DeploymentService.approve`):
+
+1. **Premature worker start:** Calling an `@Async` worker inside a `@Transactional` method lets the background thread query `deployments` before PostgreSQL executes `COMMIT`, causing it to miss the newly inserted row or see stale `PENDING_APPROVAL`.
+2. **Connection pool starvation & mid-build deletion races:** Holding a `@Transactional` method open while running `git fetch` and `docker build` pins a HikariCP database connection for minutes. Conversely, releasing the DB lock during the build allows an admin to delete the deployment (or GitHub to send `pull_request: closed`) mid-build, leaving behind an orphaned running container.
+
+### Current Solution
+- **Post-commit event dispatch:** `DeploymentService` publishes `QueuedEvent` / `TeardownEvent` inside its `@Transactional` method, and `DeploymentBuildService` handles them via `@Async("buildTaskExecutor") @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)` on a separate bean (avoiding Spring self-invocation proxy bypass).
+- **Short `TransactionTemplate` boundaries:** `DeploymentBuildService.executeBuild` opens one short transaction to lock and claim `QUEUED → BUILDING`, executes `git` and `docker` completely outside any DB transaction, then opens a second short transaction to transition `BUILDING → READY | FAILED`.
+- **Mid-build delete/close protection & startup recovery:** If the finishing transaction sees the row was deleted or transitioned away from `BUILDING`, `DeploymentBuildService` immediately tears down the newly started container and Nginx route. On startup (`ApplicationReadyEvent`), any orphaned `BUILDING` rows from an unclean crash are marked `FAILED`.
+
+---
+
+## 4. Shallow Git PR Checkout & `ProcessBuilder` Pipe Deadlocks (Slice 4)
+
+### Problem
+- `git clone --depth 1 <repoUrl>` fetches only the repository's default branch, failing when checking out an unmerged PR commit SHA.
+- Calling `process.waitFor(timeout)` before draining `Process.getInputStream()` deadlocks whenever `docker build` produces more than the OS pipe buffer (~64 KB), and unbounded log capture can OOM the JVM or bloat PostgreSQL `TEXT` columns.
+- Interactive credential prompts on missing/private repos can hang `git fetch` until timeout.
+
+### Current Solution
+- `DockerBuildRunner` initializes a temporary workspace in `/tmp/prdeploy-<uuid>-` (deleted recursively in `finally`), sets `GIT_TERMINAL_PROMPT=0`, and fetches commits using a 3-step fallback (`origin <commitSha>` → `origin pull/<prNumber>/head` → `origin HEAD`) followed by `git checkout --detach <commitSha>`.
+- Every command runs via `ProcessBuilder(List<String>)` (no shell interpolation) with `redirectErrorStream(true)` drained concurrently on a Java 21 virtual thread into a bounded buffer (`256 KB` cap with explicit truncation marker) while the caller enforces a hard `waitFor` timeout + `destroyForcibly()`.
+
+---
+
+## 5. Multi-Project Subdomain Collisions & Dynamic Nginx DNS Reloads (Slices 4–5)
+
+### Problem
+- Flat `pr-<num>.localhost` routes collide whenever two organizations or two projects open PR `#1`.
+- Static Nginx `proxy_pass http://prdeploy-pr-1-a1b2c3d4:8080;` fails `nginx -t` / `nginx -s reload` if any referenced container is stopped or removed before its config file is cleaned up.
+- `Files.move(..., ATOMIC_MOVE)` throws `AtomicMoveNotSupportedException` on some mounted filesystems (e.g., external NTFS/FUSE volumes).
+
+### Current Solution
+- `PreviewNaming` scopes every subdomain, container name, and image tag deterministically to `(projectId, prNumber)` via the 8-character lowercase project UUID prefix: `pr-<prNumber>-<shortProjectId>.localhost` and `prdeploy-pr-<prNumber>-<shortProjectId>`.
+- `NginxRouteManager` renders `resolver 127.0.0.11 valid=10s ipv6=off;` + `set $upstream http://<container>:<port>;` so Docker's embedded DNS resolves upstreams dynamically per request.
+- Config writes use temp file + atomic move (falling back to `REPLACE_EXISTING` when unsupported), validate via `nginx -t` before `nginx -s reload`, and restore/remove the file if validation fails.
+
+---
+
+## 6. Untrusted Webhook Execution & Atomic Retry Idempotency (Slice 5)
+
+### Problem
+- Automatically building every GitHub `pull_request` webhook would allow any external contributor or fork PR to execute arbitrary `Dockerfile` build steps on the host.
+- External PR authors may not exist in the `users` table, breaking a strict `NOT NULL` `deployments.requested_by` constraint.
+- GitHub delivers webhooks at least once; naive `existsById` + `save` checks race under concurrent duplicate deliveries and abort JPA transactions on primary-key conflicts.
+
+### Current Solution
+- `SecurityConfig` exempts only `POST /api/webhooks/github` from session/CSRF auth; `GitHubWebhookController` reads raw `byte[]` before JSON parsing and rejects missing/invalid `X-Hub-Signature-256` signatures in constant time (`MessageDigest.isEqual`) while failing closed if `GITHUB_WEBHOOK_SECRET` is blank.
+- `ProcessedWebhookRepository.insertIfAbsent` uses PostgreSQL `INSERT ... ON CONFLICT (delivery_id) DO NOTHING` so duplicate deliveries return `200 OK (duplicate)` atomically without aborting the transaction.
+- `deployments.requested_by` is nullable for unregistered GitHub senders, and webhook `opened`/`reopened`/`synchronize` events auto-queue (`QUEUED`) **only** when the sender's `github_id` maps to an org `ADMIN`; all other PRs land in `PENDING_APPROVAL`.
+
+

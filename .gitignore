@@ -38,3 +38,4 @@ docker/nginx/conf.d/pr-*.conf
 docker/nginx/conf.d/.*.tmp
 frontend/node_modules/
 frontend/dist/
+frontend/*.tsbuildinfo
