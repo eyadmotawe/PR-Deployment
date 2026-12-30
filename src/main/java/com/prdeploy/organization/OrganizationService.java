@@ -7,6 +7,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -194,6 +195,15 @@ public class OrganizationService {
     @Transactional(readOnly = true)
     public OrganizationMember requireAdmin(UUID orgId, UUID userId) {
         return requireAdminEntity(orgId, userId).toOrganizationMember();
+    }
+
+    @Transactional(readOnly = true)
+    public Optional<OrgRole> findRole(UUID orgId, UUID userId) {
+        if (orgId == null || userId == null) {
+            return Optional.empty();
+        }
+        return memberRepository.findByOrganizationIdAndUserId(orgId, userId)
+                .map(OrganizationMemberEntity::getRole);
     }
 
     private void lockOrganization(UUID orgId) {

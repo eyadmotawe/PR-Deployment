@@ -8,8 +8,10 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Pattern;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -29,10 +31,16 @@ public class ProjectService {
 
     private final OrganizationService organizationService;
     private final ProjectRepository projectRepository;
+    private final ApplicationEventPublisher eventPublisher;
 
-    public ProjectService(OrganizationService organizationService, ProjectRepository projectRepository) {
+    public ProjectService(
+            OrganizationService organizationService,
+            ProjectRepository projectRepository,
+            ApplicationEventPublisher eventPublisher
+    ) {
         this.organizationService = organizationService;
         this.projectRepository = projectRepository;
+        this.eventPublisher = eventPublisher;
     }
 
     @Transactional
@@ -76,6 +84,31 @@ public class ProjectService {
         ProjectEntity project = projectRepository.findByIdAndOrganizationId(projectId, orgId)
                 .orElseThrow(() -> DomainException.notFound("Project not found"));
         projectRepository.delete(project);
+        eventPublisher.publishEvent(new ProjectDeletedEvent(project.getId()));
+    }
+
+    @Transactional(readOnly = true)
+    public Optional<Project> findById(UUID projectId) {
+        if (projectId == null) {
+            return Optional.empty();
+        }
+        return projectRepository.findById(projectId).map(ProjectEntity::toProject);
+    }
+
+    @Transactional(readOnly = true)
+    public List<Project> findByRepoUrl(String repoUrl) {
+        if (repoUrl == null || repoUrl.isBlank()) {
+            return List.of();
+        }
+        String normalized;
+        try {
+            normalized = normalizeRepoUrl(repoUrl);
+        } catch (IllegalArgumentException ex) {
+            return List.of();
+        }
+        return projectRepository.findAllByRepoUrl(normalized).stream()
+                .map(ProjectEntity::toProject)
+                .toList();
     }
 
     @Transactional(readOnly = true)

@@ -46,12 +46,14 @@ CREATE TABLE IF NOT EXISTS deployments (
                      'PENDING_APPROVAL', 'REJECTED', 'QUEUED',
                      'BUILDING', 'READY', 'FAILED', 'DESTROYED'
                  )),
-    requested_by UUID NOT NULL REFERENCES users(id),
+    requested_by UUID REFERENCES users(id),
     approved_by  UUID REFERENCES users(id),
     preview_url  TEXT,
     build_logs   TEXT,
     created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE deployments ALTER COLUMN requested_by DROP NOT NULL;
 
 CREATE INDEX IF NOT EXISTS idx_deployments_project_created
     ON deployments (project_id, created_at DESC);

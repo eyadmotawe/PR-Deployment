@@ -30,7 +30,7 @@ class DeploymentEntity {
     @Column(name = "status", nullable = false, length = 20)
     private DeploymentStatus status;
 
-    @Column(name = "requested_by", nullable = false)
+    @Column(name = "requested_by")
     private UUID requestedBy;
 
     @Column(name = "approved_by")

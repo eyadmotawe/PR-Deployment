@@ -12,4 +12,6 @@ interface ProjectRepository extends JpaRepository<ProjectEntity, UUID> {
     List<ProjectEntity> findByOrganizationIdOrderByCreatedAtAscIdAsc(UUID organizationId);
 
     Optional<ProjectEntity> findByIdAndOrganizationId(UUID id, UUID organizationId);
+
+    List<ProjectEntity> findAllByRepoUrl(String repoUrl);
 }
